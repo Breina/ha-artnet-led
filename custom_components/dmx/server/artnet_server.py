@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from socket import socket
 from typing import Any
 
+from homeassistant.components import network
 from homeassistant.core import HomeAssistant
 
 # AF_INET imported from _socket above for socket usage
@@ -150,6 +151,8 @@ class ArtNetServer(asyncio.DatagramProtocol):
         self.manual_nodes_by_port_address: dict[PortAddress, ManualNode] = {}
 
         self._own_ip = inet_aton(get_private_ip())
+        # Every local address, since polls on other adapters echo back from those (#139).
+        self._local_ips: set[bytes] = set()
         self._failing_sends: set[str] = set()
 
         self.indicator_state = IndicatorState.LOCATE_IDENTIFY
@@ -304,7 +307,13 @@ class ArtNetServer(asyncio.DatagramProtocol):
                 self._update_own_ip()
 
                 log.debug("Sending ArtPoll")
-                error = self._send_udp(poll.serialize(), [("255.255.255.255", 0x1936)], broadcast=True)
+                packet = poll.serialize()
+                # Sent to each target on its own: the poll only failed when it went out nowhere.
+                errors = [
+                    self._send_udp(packet, [(target, 0x1936)], broadcast=True)
+                    for target in await self._poll_targets()
+                ]
+                error = errors[-1] if all(errors) else None
                 self._log_send_result("ArtPoll", error)
 
                 # A poll that didn't go out says nothing about the nodes, so it can't make them stale.
@@ -319,6 +328,20 @@ class ArtNetServer(asyncio.DatagramProtocol):
                 self.status_message = "Idle - No ports configured"
 
             await asyncio.sleep(random.uniform(2.5, 3))
+
+    async def _poll_targets(self) -> list[str]:
+        """255.255.255.255 only leaves through the default route, so also poll each enabled adapter's subnet."""
+        try:
+            addresses = await network.async_get_ipv4_broadcast_addresses(self.__hass)
+            adapters = await network.async_get_adapters(self.__hass)
+        except Exception as e:
+            log.debug("Could not get the adapters' broadcast addresses: %s", e)
+            return ["255.255.255.255"]
+        self._local_ips = {inet_aton(ip["address"]) for adapter in adapters for ip in adapter["ipv4"]}
+        return sorted({str(address) for address in addresses} | {"255.255.255.255"})
+
+    def _is_own_ip(self, ip: bytes) -> bool:
+        return ip == self._own_ip or ip in self._local_ips
 
     def _update_own_ip(self) -> None:
         """Our address can't be determined without a route, and can change when the DHCP lease does."""
@@ -659,7 +682,7 @@ class ArtNetServer(asyncio.DatagramProtocol):
         else:
             source_ip = inet_aton(addr[0])
 
-        if addr[0] == inet_ntoa(self._own_ip):
+        if self._is_own_ip(inet_aton(addr[0])):
             log.debug("Ignoring ArtPollReply as it came ourselves own address.")
             return
 
@@ -713,14 +736,14 @@ class ArtNetServer(asyncio.DatagramProtocol):
         for new_address in new_addresses:
             self.add_node_by_port_address(new_address, node)
 
-            if source_ip != self._own_ip:
+            if not self._is_own_ip(source_ip):
                 self.indicator_state = IndicatorState.MUTE_MODE
 
         # Update status after processing node changes
         self._update_status_message()
 
     def handle_poll(self, addr: tuple[str | Any, int], poll: ArtPoll) -> None:
-        if inet_aton(addr[0]) == self._own_ip:
+        if self._is_own_ip(inet_aton(addr[0])):
             log.debug("Ignoring ArtPoll as it came from ourselves")
             return
 
@@ -790,7 +813,7 @@ class ArtNetServer(asyncio.DatagramProtocol):
         # retransmits and any echoed copies fan into state_callback and overwrite
         # _channel_values, which can wipe out a user-initiated update before the
         # entity's UI state has settled.
-        if sender_addr and inet_aton(sender_addr[0]) == self._own_ip:
+        if sender_addr and self._is_own_ip(inet_aton(sender_addr[0])):
             log.debug(f"Ignoring ArtDmx loopback from {sender_addr[0]} for {dmx.port_address}")
             return
 

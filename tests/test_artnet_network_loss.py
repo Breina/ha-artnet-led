@@ -120,6 +120,50 @@ class TestPollLoop:
         assert log.warning.call_count == 1
 
 
+class TestPollTargets:
+    """Nodes on a secondary adapter never see a 255.255.255.255 poll, which leaves by the default route (#139)."""
+
+    @pytest.fixture
+    def adapters(self):
+        from ipaddress import IPv4Address
+
+        addresses = {IPv4Address(BROADCAST), IPv4Address("192.168.1.255"), IPv4Address("172.16.2.255")}
+        adapters = [
+            {"ipv4": [{"address": LAN_IP, "network_prefix": 24}]},
+            {"ipv4": [{"address": "172.16.2.1", "network_prefix": 24}]},
+        ]
+        with (
+            patch(f"{MODULE}.network.async_get_ipv4_broadcast_addresses", return_value=addresses) as get,
+            patch(f"{MODULE}.network.async_get_adapters", return_value=adapters),
+        ):
+            yield get
+
+    @pytest.mark.asyncio
+    async def test_polls_every_adapter(self, server, network, adapters):
+        await run_for_a_while(server.start_poll_loop())
+        assert {BROADCAST, "192.168.1.255", "172.16.2.255"} <= set(network.delivered)
+
+    @pytest.mark.asyncio
+    async def test_poll_counts_when_one_adapter_is_reachable(self, server, network, adapters):
+        network.unreachable.add(BROADCAST)
+        await run_for_a_while(server.start_poll_loop())
+        assert "172.16.2.255" in network.delivered
+        assert server.stale_checks
+
+    @pytest.mark.asyncio
+    async def test_own_poll_echoed_on_another_adapter_is_ignored(self, server, network, adapters):
+        """Otherwise, we'd answer our own poll and discover ourselves as a node."""
+        await run_for_a_while(server.start_poll_loop())
+        server.handle_poll(("172.16.2.1", 6454), MagicMock(targeted_mode_enabled=False))
+        assert "Art-Net delayed poll reply" not in server.stale_checks
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_the_limited_broadcast(self, server, network):
+        with patch(f"{MODULE}.network.async_get_ipv4_broadcast_addresses", side_effect=RuntimeError):
+            await run_for_a_while(server.start_poll_loop())
+        assert set(network.delivered) == {BROADCAST}
+
+
 class TestOwnAddress:
     def test_starts_without_a_default_route(self, network):
         assert create_server("127.0.0.1")._own_ip == bytes([127, 0, 0, 1])
