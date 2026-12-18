@@ -166,6 +166,7 @@ Universe definitions. Each universe can be specified as:
   Some Art-Net nodes do not support partial universes, so it may help to disable this functionality.
 - **`manual_nodes`** *(optional)*  
   Art-Net supports auto-discovery of Art-Net nodes, this works through broadcasting on the network.
+  Polls are broadcast on every adapter enabled under *Settings → System → Network*, so enable the adapter your nodes are on.
   If nodes are not discovered automatically, they may be added manually,
   so that updates for this universe are always sent to this address as well. 
 - - **`host`** *(mandatory)*: IP address
