@@ -310,8 +310,7 @@ class ArtNetServer(asyncio.DatagramProtocol):
                 packet = poll.serialize()
                 # Sent to each target on its own: the poll only failed when it went out nowhere.
                 errors = [
-                    self._send_udp(packet, [(target, 0x1936)], broadcast=True)
-                    for target in await self._poll_targets()
+                    self._send_udp(packet, [(target, 0x1936)], broadcast=True) for target in await self._poll_targets()
                 ]
                 error = errors[-1] if all(errors) else None
                 self._log_send_result("ArtPoll", error)
