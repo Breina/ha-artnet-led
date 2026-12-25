@@ -50,6 +50,8 @@ class DmxUniverse:
 
     def set_output_enabled(self, enabled: bool) -> None:
         self._output_enabled = enabled
+        if self.controller and not enabled:
+            self.controller.stop_dmx(self.port_address)
         if self.sacn_server and self.sacn_universe:
             if not enabled:
                 self.sacn_server.terminate_universe(self.sacn_universe)

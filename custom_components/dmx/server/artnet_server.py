@@ -520,6 +520,20 @@ class ArtNetServer(asyncio.DatagramProtocol):
         own_port.update_task = task
         return task
 
+    def stop_dmx(self, address: PortAddress) -> None:
+        """Stop the refreshes, and forget the data so that nodes that show up later don't get it either."""
+        own_port = self.own_port_addresses[address]
+        own_port.data = None
+
+        if own_port.update_task:
+            own_port.update_task.cancel()
+            own_port.update_task = None
+
+        if own_port.port.good_output_a.data_being_transmitted:
+            own_port.port.good_output_a.data_being_transmitted = False
+            self._update_status_message()
+            self.update_subscribers()
+
     async def start_artdmx_loop(
         self, address: PortAddress, data: bytearray, own_port: OwnPort, has_manual_node: bool = False
     ) -> None:
